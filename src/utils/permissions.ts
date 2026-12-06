@@ -528,7 +528,7 @@ export function subscribePermissionChanges(onChange: () => void): () => void {
 }
 
 export async function requestRealNotificationPermission(): Promise<RealPermissionStatus> {
-  if (isNativeCapacitor() && Capacitor.isPluginAvailable('LocalNotifications')) {
+  if (isNativeCapacitor()) {
     try {
       const current = await LocalNotifications.checkPermissions();
       if (current.display === 'granted') {
@@ -556,17 +556,16 @@ export async function requestRealNotificationPermission(): Promise<RealPermissio
       }
       return mapped;
     } catch {
-      // fall through
-    }
-  }
-
-  if (isNativeCapacitorAndroid() && hasSystemPermissionsPlugin()) {
-    try {
-      const sysRes = await SystemPermissions.requestPostNotifications?.();
-      const sysMapped = normalizeBridgeStatus(sysRes?.notifications);
-      if (sysMapped) return sysMapped;
-    } catch {
-      // fall through
+      if (isNativeCapacitorAndroid() && hasSystemPermissionsPlugin()) {
+        try {
+          const sysRes = await SystemPermissions.requestPostNotifications?.();
+          const sysMapped = normalizeBridgeStatus(sysRes?.notifications);
+          if (sysMapped) return sysMapped;
+        } catch {
+          // ignore
+        }
+      }
+      return 'prompt';
     }
   }
 
@@ -624,7 +623,7 @@ async function ensureNativeAdhanChannels() {
 export async function requestRealLocationPermission(
   onSuccessCoords?: (coords: {latitude: number; longitude: number}) => void,
 ): Promise<RealPermissionStatus> {
-  if (isNativeCapacitor() && Capacitor.isPluginAvailable('Geolocation')) {
+  if (isNativeCapacitor()) {
     try {
       const res = await Geolocation.requestPermissions({
         permissions: ['location', 'coarseLocation'],
@@ -651,7 +650,7 @@ export async function requestRealLocationPermission(
       if (res.location === 'denied') return 'denied';
       return 'prompt';
     } catch {
-      // fall through
+      return 'prompt';
     }
   }
 

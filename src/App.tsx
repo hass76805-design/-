@@ -110,12 +110,14 @@ import {
   openNativeOrBrowserSettings,
   readRealPermissionsSnapshot,
   requestAllRealPermissions,
+  requestRealLocationPermission,
   setSessionAudioUnlocked,
   subscribePermissionChanges,
 } from './utils/permissions';
 import {
   dismissNativePrayerReminder,
   getDesktopBridge,
+  subscribeNativeLocalNotificationEvents,
   syncAlertsToNativePlatform,
   triggerBrandedNativeNotification,
 } from './utils/nativeBridge';
@@ -646,38 +648,28 @@ function AppContent({
     }
   }, [location.isGps, location.city, setLocation, setSettings]);
 
-  // Immediately request GPS permission on launch so times & Qibla calibrate automatically
+  // Immediately request GPS permission on launch via Capacitor Geolocation (native) or browser geolocation
   const gpsAutoRequestedRef = useRef(false);
   useEffect(() => {
     if (gpsAutoRequestedRef.current) return;
     gpsAutoRequestedRef.current = true;
-    if (typeof navigator === 'undefined' || !('geolocation' in navigator)) {
-      return;
-    }
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const {latitude, longitude} = pos.coords;
-        const nearest = findNearestCity(latitude, longitude);
-        setLocation({
-          latitude,
-          longitude,
-          city: nearest.city,
-          country: nearest.country,
-          isGps: true,
-        });
-        if (nearest.country === 'مصر') {
-          setSettings((s) =>
-            s.calculationMethod === 'Egyptian'
-              ? s
-              : {...s, calculationMethod: 'Egyptian'},
-          );
-        }
-      },
-      () => {
-        // Fall back seamlessly to saved location / Cairo default
-      },
-      {enableHighAccuracy: true, timeout: 8000, maximumAge: 180000},
-    );
+    void requestRealLocationPermission(({latitude, longitude}) => {
+      const nearest = findNearestCity(latitude, longitude);
+      setLocation({
+        latitude,
+        longitude,
+        city: nearest.city,
+        country: nearest.country,
+        isGps: true,
+      });
+      if (nearest.country === 'مصر') {
+        setSettings((s) =>
+          s.calculationMethod === 'Egyptian'
+            ? s
+            : {...s, calculationMethod: 'Egyptian'},
+        );
+      }
+    });
   }, [setLocation, setSettings]);
 
   // Unlock background Web Audio + keep-alive loop cleanly on first user interaction
@@ -1168,6 +1160,43 @@ function AppContent({
         })
       : undefined;
 
+    const unsubNativeNotif = subscribeNativeLocalNotificationEvents(
+      (payload) => {
+        if (showSplashRef.current) return;
+        const matchedVoice =
+          MUEZZIN_POPUP_VOICES_5.find((v) => v.id === payload.voiceId) ||
+          ADHAN_VOICES_30.find((v) => v.id === payload.voiceId) ||
+          IQAMAH_VOICES_10.find((v) => v.id === payload.voiceId) ||
+          POST_ADHAN_DUA_VOICES_10.find((v) => v.id === payload.voiceId) ||
+          PRE_ADHAN_VOICES_10.find((v) => v.id === payload.voiceId) ||
+          MUEZZIN_POPUP_VOICES_5.find((v) => v.url === payload.audioUrl) ||
+          ADHAN_VOICES_30.find((v) => v.url === payload.audioUrl);
+        if (matchedVoice) {
+          const isIqamahMode =
+            payload.type === 'iqamah' ||
+            IQAMAH_VOICES_10.some((i) => i.id === matchedVoice.id);
+          const isDuaMode =
+            payload.type === 'post-adhan-dua' ||
+            POST_ADHAN_DUA_VOICES_10.some((d) => d.id === matchedVoice.id);
+          setLiveAdhanModal({
+            prayerNameAr: payload.prayerNameAr || 'الصلاة',
+            prayerKey: (payload.prayerKey || undefined) as
+              | TrackablePrayer
+              | undefined,
+            voice: matchedVoice,
+            mode: isDuaMode ? 'dua' : isIqamahMode ? 'iqamah' : 'adhan',
+          });
+        } else {
+          setAdhanBanner({
+            text: payload.title || 'الإسلامي الذهبي — تنبيه',
+          });
+          if (payload.audioUrl) {
+            playManagedAudio(payload.audioUrl, settings.adhanVolume ?? 100);
+          }
+        }
+      },
+    );
+
     const onVisibility = () => {
       if (document.visibilityState === 'visible') {
         setNow(new Date());
@@ -1185,6 +1214,7 @@ function AppContent({
     window.addEventListener('pageshow', onFocusOrPageShow);
     return () => {
       unsubDesktopAudio?.();
+      unsubNativeNotif();
       if (hasSw) {
         navigator.serviceWorker.removeEventListener('message', onSwMessage);
       }
@@ -1192,7 +1222,7 @@ function AppContent({
       window.removeEventListener('focus', onFocusOrPageShow);
       window.removeEventListener('pageshow', onFocusOrPageShow);
     };
-  }, [playManagedAudio, setPrayerLog]);
+  }, [playManagedAudio, setPrayerLog, settings.adhanVolume]);
 
   // Sync Today + Next 30 Days Prayer Times Cache (Cairo + Current Location) + Native / Service Worker Alerts
   const scheduleDateKey = getDateKey(now);
@@ -2158,34 +2188,28 @@ function AppContent({
   }, [unlockAudioEngine, setLocation, setSettings]);
 
   const handleRequestGps = useCallback(() => {
-    if (!('geolocation' in navigator)) {
-      setGpsError('المتصفح لا يدعم تحديد الموقع الجغرافي');
-      return;
-    }
     setGpsLoading(true);
     setGpsError(null);
-    navigator.geolocation.getCurrentPosition(
-      (pos) => {
-        const {latitude, longitude} = pos.coords;
-        const nearest = findNearestCity(latitude, longitude);
-        setLocation({
-          latitude,
-          longitude,
-          city: nearest.city,
-          country: nearest.country,
-          isGps: true,
-        });
-        if (nearest.country === 'مصر') {
-          setSettings((s) => ({...s, calculationMethod: 'Egyptian'}));
-        }
-        setGpsLoading(false);
-      },
-      () => {
+    let updatedCoords = false;
+    void requestRealLocationPermission(({latitude, longitude}) => {
+      updatedCoords = true;
+      const nearest = findNearestCity(latitude, longitude);
+      setLocation({
+        latitude,
+        longitude,
+        city: nearest.city,
+        country: nearest.country,
+        isGps: true,
+      });
+      if (nearest.country === 'مصر') {
+        setSettings((s) => ({...s, calculationMethod: 'Egyptian'}));
+      }
+    }).then((status) => {
+      if (status !== 'granted' && !updatedCoords) {
         setGpsError('تعذر الوصول إلى GPS — يمكنك اختيار المدينة يدويًا');
-        setGpsLoading(false);
-      },
-      {enableHighAccuracy: true, timeout: 10000, maximumAge: 300000},
-    );
+      }
+      setGpsLoading(false);
+    });
   }, [setLocation, setSettings]);
 
   const handleToggleBookmark = useCallback(
