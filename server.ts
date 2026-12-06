@@ -570,6 +570,20 @@ async function startServer() {
       },
       appType: 'spa',
     });
+    app.get(['/', '/index.html'], async (req, res, next) => {
+      try {
+        const templatePath = path.resolve(__dirname, 'index.vite.html');
+        const rawHtml = fs.readFileSync(templatePath, 'utf-8');
+        const transformedHtml = await vite.transformIndexHtml(
+          req.originalUrl,
+          rawHtml,
+        );
+        res.status(200).set({'Content-Type': 'text/html'}).end(transformedHtml);
+      } catch (e) {
+        vite.ssrFixStacktrace(e as Error);
+        next(e);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(__dirname, 'dist');
